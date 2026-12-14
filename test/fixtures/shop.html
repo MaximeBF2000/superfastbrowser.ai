@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nimbus Store</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #222; }
+  header { display: flex; gap: 16px; align-items: center; padding: 12px 24px; background: #123; color: #fff; position: sticky; top: 0; }
+  header a, header button { color: #fff; }
+  main { display: flex; gap: 24px; padding: 24px; }
+  aside { width: 220px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 220px); gap: 16px; }
+  .card { border: 1px solid #ccc; border-radius: 8px; padding: 12px; }
+  .card h3 { margin: 0 0 6px; font-size: 16px; }
+  .hidden { display: none !important; }
+  #cookie { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; }
+  #cookie .box { background: #fff; padding: 24px; border-radius: 8px; width: 380px; }
+  .dd { position: relative; display: inline-block; }
+  .dd-list { position: absolute; background: #fff; border: 1px solid #aaa; list-style: none; margin: 0; padding: 4px; z-index: 5; }
+  .dd-list li { padding: 4px 10px; cursor: pointer; }
+  .dd-list li:hover { background: #eef; }
+  section.page { padding: 24px; }
+  label { display: block; margin: 8px 0 2px; }
+  .spacer { height: 1600px; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Nimbus Store</strong>
+  <a href="#/" data-nav="home">Home</a>
+  <input id="q" type="search" placeholder="Search products" aria-label="Search products">
+  <button id="go">Search</button>
+  <a href="#/cart" data-nav="cart">Cart (<span id="cartn">0</span>)</a>
+  <a href="#/account" data-nav="account">Account</a>
+  <shop-help></shop-help>
+</header>
+
+<div id="cookie" role="dialog" aria-modal="true" aria-label="Cookie consent">
+  <div class="box">
+    <h2>We value your privacy</h2>
+    <p>We use cookies to improve your experience.</p>
+    <button id="cookie-accept">Accept all</button>
+    <button id="cookie-reject">Reject non-essential</button>
+  </div>
+</div>
+
+<section id="page-home" class="page-view">
+  <main>
+    <aside>
+      <h2>Filters</h2>
+      <fieldset>
+        <legend>Category</legend>
+        <label><input type="checkbox" name="cat" value="laptop"> Laptops</label>
+        <label><input type="checkbox" name="cat" value="phone"> Phones</label>
+        <label><input type="checkbox" name="cat" value="audio"> Audio</label>
+      </fieldset>
+      <label><input type="checkbox" id="instock"> In stock only</label>
+      <label for="sort">Sort by</label>
+      <select id="sort">
+        <option value="featured">Featured</option>
+        <option value="price-asc">Price: low to high</option>
+        <option value="price-desc">Price: high to low</option>
+        <option value="rating">Customer rating</option>
+      </select>
+    </aside>
+    <div>
+      <h1 id="results-title">All products</h1>
+      <div class="grid" id="grid"></div>
+    </div>
+  </main>
+  <div class="spacer"></div>
+  <footer><a href="#/about">About us</a> · <a href="#/contact">Contact</a> · <a href="#/returns">Returns policy</a></footer>
+</section>
+
+<section id="page-product" class="page-view hidden page">
+  <a href="#/">← Back to products</a>
+  <h1 id="p-name"></h1>
+  <p>Price: <b id="p-price"></b> · Rating: <span id="p-rating"></span></p>
+  <p id="p-desc"></p>
+  <label for="qty">Quantity</label>
+  <input id="qty" type="number" value="1" min="1" max="9">
+  <div class="dd">
+    <span>Color:</span>
+    <div role="combobox" aria-expanded="false" aria-label="Color" tabindex="0" id="color-dd">Choose color</div>
+    <ul class="dd-list hidden" role="listbox" id="color-list">
+      <li role="option">Graphite</li><li role="option">Silver</li><li role="option">Ocean blue</li>
+    </ul>
+  </div>
+  <p><button id="add">Add to cart</button></p>
+  <p id="added" class="hidden" role="status">Added to cart!</p>
+</section>
+
+<section id="page-cart" class="page-view hidden page">
+  <h1>Your cart</h1>
+  <table id="cart-table"><thead><tr><th>Item</th><th>Qty</th><th>Price</th><th></th></tr></thead><tbody></tbody></table>
+  <p>Total: <b id="cart-total">$0</b></p>
+  <a href="#/checkout" id="to-checkout">Proceed to checkout</a>
+</section>
+
+<section id="page-checkout" class="page-view hidden page">
+  <h1>Checkout</h1>
+  <form id="checkout-form">
+    <label for="fullname">Full name</label><input id="fullname" autocomplete="name">
+    <label for="email">Email address</label><input id="email" type="email">
+    <label for="city">City</label><input id="city">
+    <label for="ship">Shipping method</label>
+    <select id="ship"><option value="">Select…</option><option>Standard (5-7 days)</option><option>Express (1-2 days)</option></select>
+    <label><input type="checkbox" id="terms"> I agree to the terms and conditions</label>
+    <p><button type="submit" id="place">Place order</button></p>
+  </form>
+  <p id="confirm" class="hidden" role="status"></p>
+</section>
+
+<section id="page-account" class="page-view hidden page">
+  <h1>Sign in</h1>
+  <form id="login">
+    <label for="user">Username</label><input id="user" autocomplete="username">
+    <label for="pw">Password</label><input id="pw" type="password">
+    <button type="submit">Sign in</button>
+  </form>
+  <p id="login-msg" role="status"></p>
+  <h2>Newsletter</h2>
+  <iframe id="nl" title="Newsletter signup" style="width:420px;height:140px;border:1px solid #ccc" srcdoc="<label for='nle'>Your email</label><input id='nle' type='email'><button id='nlb' onclick='parent.postMessage({nl:document.getElementById(&quot;nle&quot;).value},&quot;*&quot;);document.body.insertAdjacentHTML(&quot;beforeend&quot;,&quot;<p>Subscribed!</p>&quot;)'>Subscribe</button>"></iframe>
+</section>
+
+<section id="page-about" class="page-view hidden page"><h1>About us</h1><p>Nimbus Store was founded in 2019 in Lyon. Our support line is open 9am-6pm.</p></section>
+<section id="page-contact" class="page-view hidden page"><h1>Contact</h1><p>Write to support at help@nimbus.example or call +33 4 00 00 00 00.</p></section>
+<section id="page-returns" class="page-view hidden page"><h1>Returns policy</h1><p>You can return any item within 30 days for a full refund.</p></section>
+
+<script>
+const PRODUCTS = [
+  { id: 1, name: 'Aero 13 Laptop', cat: 'laptop', price: 999, rating: 4.4, stock: true },
+  { id: 2, name: 'Aero 15 Pro Laptop', cat: 'laptop', price: 1499, rating: 4.7, stock: true },
+  { id: 3, name: 'Budget Book 14', cat: 'laptop', price: 449, rating: 3.9, stock: false },
+  { id: 4, name: 'Zen Phone X', cat: 'phone', price: 799, rating: 4.5, stock: true },
+  { id: 5, name: 'Zen Phone Mini', cat: 'phone', price: 499, rating: 4.1, stock: true },
+  { id: 6, name: 'Pulse Earbuds', cat: 'audio', price: 129, rating: 4.2, stock: true },
+  { id: 7, name: 'Studio Headphones', cat: 'audio', price: 349, rating: 4.8, stock: false },
+  { id: 8, name: 'Travel Laptop Sleeve', cat: 'audio', price: 39, rating: 4.0, stock: true },
+  { id: 9, name: 'Workstation 17 Laptop', cat: 'laptop', price: 2199, rating: 4.6, stock: true },
+];
+window.APP = { cart: [], orders: [], login: null, cookie: null, newsletter: null, color: null, viewed: [] };
+let query = '';
+function render() {
+  const cats = [...document.querySelectorAll('input[name=cat]:checked')].map(c => c.value);
+  const stock = document.getElementById('instock').checked;
+  const sort = document.getElementById('sort').value;
+  let list = PRODUCTS.filter(p => (!cats.length || cats.includes(p.cat)) && (!stock || p.stock) && (!query || p.name.toLowerCase().includes(query.toLowerCase())));
+  if (sort === 'price-asc') list.sort((a, b) => a.price - b.price);
+  if (sort === 'price-desc') list.sort((a, b) => b.price - a.price);
+  if (sort === 'rating') list.sort((a, b) => b.rating - a.rating);
+  document.getElementById('results-title').textContent = query ? `Results for "${query}" (${list.length})` : `All products (${list.length})`;
+  const grid = document.getElementById('grid');
+  grid.innerHTML = '';
+  setTimeout(() => {
+    grid.innerHTML = list.map(p => `<div class="card"><h3>${p.name}</h3><div>$${p.price} · ★${p.rating}${p.stock ? '' : ' · out of stock'}</div><a href="#/p/${p.id}">View details</a></div>`).join('') || '<p>No products found.</p>';
+  }, 120); // simulated async rendering
+}
+function show(id) { document.querySelectorAll('.page-view').forEach(s => s.classList.add('hidden')); document.getElementById(id).classList.remove('hidden'); }
+function route() {
+  const h = location.hash || '#/';
+  const m = h.match(/^#\/p\/(\d+)/);
+  if (m) {
+    const p = PRODUCTS.find(x => x.id === +m[1]);
+    APP.viewed.push(p.id);
+    show('page-product');
+    document.title = p.name + ' — Nimbus Store';
+    document.getElementById('p-name').textContent = p.name;
+    document.getElementById('p-price').textContent = '$' + p.price;
+    document.getElementById('p-rating').textContent = '★' + p.rating;
+    document.getElementById('p-desc').textContent = `The ${p.name} is ${p.stock ? 'in stock and ships tomorrow' : 'currently out of stock'}.`;
+    document.getElementById('added').classList.add('hidden');
+    document.getElementById('add').disabled = !p.stock;
+    document.getElementById('add').onclick = () => {
+      const qty = +document.getElementById('qty').value || 1;
+      APP.cart.push({ id: p.id, name: p.name, qty, price: p.price, color: APP.color });
+      document.getElementById('cartn').textContent = APP.cart.reduce((a, c) => a + c.qty, 0);
+      document.getElementById('added').classList.remove('hidden');
+    };
+    return;
+  }
+  const page = { '#/': 'page-home', '#/cart': 'page-cart', '#/checkout': 'page-checkout', '#/account': 'page-account', '#/about': 'page-about', '#/contact': 'page-contact', '#/returns': 'page-returns' }[h] || 'page-home';
+  show(page);
+  document.title = { 'page-home': 'Nimbus Store', 'page-cart': 'Cart — Nimbus Store', 'page-checkout': 'Checkout — Nimbus Store', 'page-account': 'Account — Nimbus Store' }[page] || 'Nimbus Store';
+  if (page === 'page-cart') {
+    const tb = document.querySelector('#cart-table tbody');
+    tb.innerHTML = APP.cart.map((c, i) => `<tr><td>${c.name}${c.color ? ' (' + c.color + ')' : ''}</td><td>${c.qty}</td><td>$${c.price * c.qty}</td><td><button data-rm="${i}">Remove</button></td></tr>`).join('') || '<tr><td colspan=4>Your cart is empty</td></tr>';
+    document.getElementById('cart-total').textContent = '$' + APP.cart.reduce((a, c) => a + c.price * c.qty, 0);
+    tb.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { APP.cart.splice(+b.dataset.rm, 1); route(); });
+  }
+}
+window.addEventListener('hashchange', route);
+document.getElementById('go').onclick = () => { query = document.getElementById('q').value; location.hash = '#/'; render(); };
+document.getElementById('q').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('go').click(); });
+document.querySelectorAll('aside input, #sort').forEach(el => el.addEventListener('change', render));
+document.getElementById('cookie-accept').onclick = () => { APP.cookie = 'accepted'; document.getElementById('cookie').remove(); };
+document.getElementById('cookie-reject').onclick = () => { APP.cookie = 'rejected'; document.getElementById('cookie').remove(); };
+const dd = document.getElementById('color-dd'), dl = document.getElementById('color-list');
+dd.onclick = () => { dl.classList.toggle('hidden'); dd.setAttribute('aria-expanded', String(!dl.classList.contains('hidden'))); };
+dl.querySelectorAll('li').forEach(li => li.onclick = () => { APP.color = li.textContent; dd.textContent = li.textContent; dl.classList.add('hidden'); dd.setAttribute('aria-expanded', 'false'); });
+document.getElementById('checkout-form').onsubmit = (e) => {
+  e.preventDefault();
+  const f = { name: fullname.value, email: email.value, city: city.value, ship: ship.value, terms: terms.checked };
+  if (!f.name || !f.email || !f.city || !f.ship || !f.terms) { confirm_.textContent = 'Please fill in all fields and accept the terms.'; confirm_.classList.remove('hidden'); return; }
+  APP.orders.push({ ...f, items: APP.cart.slice() });
+  APP.cart = [];
+  document.getElementById('cartn').textContent = '0';
+  confirm_.textContent = `Thank you ${f.name}! Order #${1000 + APP.orders.length} confirmed.`;
+  confirm_.classList.remove('hidden');
+};
+const confirm_ = document.getElementById('confirm');
+document.getElementById('login').onsubmit = (e) => { e.preventDefault(); APP.login = user.value; document.getElementById('login-msg').textContent = user.value && pw.value ? `Welcome back, ${user.value}!` : 'Missing username or password'; };
+window.addEventListener('message', (e) => { if (e.data && e.data.nl !== undefined) APP.newsletter = e.data.nl; });
+customElements.define('shop-help', class extends HTMLElement {
+  connectedCallback() {
+    const r = this.attachShadow({ mode: 'open' });
+    r.innerHTML = '<button id="h">Live chat</button><div id="c" hidden><p>Chat with us</p><input placeholder="Type a message" aria-label="Chat message"><button id="s">Send message</button></div>';
+    r.getElementById('h').onclick = () => { r.getElementById('c').hidden = false; };
+    r.getElementById('s').onclick = () => { APP.chat = r.querySelector('input').value; };
+  }
+});
+render(); route();
+</script>
+</body>
+</html>

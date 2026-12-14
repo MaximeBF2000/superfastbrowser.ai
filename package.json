@@ -1,0 +1,27 @@
+{
+  "name": "superfastbrowser",
+  "version": "0.1.0",
+  "description": "Super fast browser automation for AI agents: a CLI + skill backed by a warm browser daemon and local decision models (Ollama).",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "superfastbrowser": "dist/cli.js",
+    "sfb": "dist/cli.js"
+  },
+  "files": ["dist", "skill", "README.md"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "tsc -p . && chmod +x dist/cli.js",
+    "dev": "node src/cli.ts",
+    "test": "node --test test/*.test.ts",
+    "bench": "node bench/run.ts",
+    "typecheck": "tsc -p . --noEmit"
+  },
+  "dependencies": {
+    "playwright-core": "^1.66.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}
