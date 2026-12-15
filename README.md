@@ -94,6 +94,45 @@ sfb skill                       # print it — paste into any custom harness's s
 node examples/ollama-agent.ts "What's the top story on Hacker News and how many points does it have?"
 ```
 
+## Use your Chrome sessions (fewer blocks, no re-login)
+
+sfb runs your installed Google Chrome, not a test build. Its user agent and client hints are real (no `HeadlessChrome`), `navigator.webdriver` is off, and your language and timezone come through. Sites still see a fresh browser, though. To make them see *you*, import your sessions from Chrome:
+
+```bash
+sfb import chrome --list                                     # your Chrome profiles
+sfb import chrome --domains github.com,linear.app            # only those sites (recommended)
+sfb import chrome --chrome-profile "Work" --domains notion.so
+sfb import chrome --from "/custom/Chrome/User Data"          # non-default install (or config chromeUserDataDir)
+sfb status                                                   # confirms how many cookies Chrome could decrypt
+```
+
+This copies cookies (and with `--storage`, localStorage/IndexedDB) into a separate sfb profile named `chrome`, and makes it the default (`--no-use` to skip; `sfb config set profile default` to go back). Re-run it to refresh sessions. Works on macOS, Windows and Linux at Chrome's default locations.
+
+What it never does:
+
+- write to your Chrome profile (read-only snapshot, safe while Chrome is open; on Windows, quit Chrome first because it locks the file);
+- copy saved passwords, autofill, payment methods or history;
+- decrypt cookies itself. They stay encrypted, and only your own Google Chrome (the OS keychain/DPAPI key) can read them. So the imported profile always runs with your Chrome, and on your own machine and IP, like your normal browsing.
+
+Scope it with `--domains`: the agent can act on every site you import, as you. Untrusted page content can try to steer agents, so import only the sites the task needs. When a site still shows a captcha or a login, `sfb do` returns `blocked`. Run `sfb on --headed` and solve it yourself in the window; sfb never solves captchas.
+
+## HTTP basic auth
+
+For staging/intranet sites behind the browser's basic-auth popup:
+
+```bash
+SFB_PW='…' sfb auth set https://staging.example.com --user alice --password-env SFB_PW   # or --password-stdin
+sfb open https://staging.example.com            # or in one go: sfb open <url> --user alice --password-env SFB_PW
+sfb auth list                                   # origins + users, never passwords
+sfb auth remove https://staging.example.com     # or: sfb auth clear
+```
+
+- **Scoped:** credentials are sent as an `Authorization: Basic` header only to that exact origin, never to other sites, CDNs or third-party requests on the page. A bare host (`staging.example.com`) matches both http and https.
+- **Not on disk by default:** they live in daemon memory until `sfb off`. `--save` keeps them in `~/.superfastbrowser/auth.json` (owner-only, 0600).
+- **Not in logs:** passwords never appear in traces, logs, snapshots or `auth list`.
+- **URL form:** `https://user:pass@host/…` URLs work too. The credentials are stripped from the URL, but the password stays in your shell history.
+- **On failure:** a page that wants credentials, or rejects them, gives a clear `401` error rather than a broken page.
+
 ## CLI
 
 ```
@@ -103,6 +142,8 @@ sfb open <url> · snapshot [--all] · click|dblclick|hover <id|"desc"> · type <
 sfb select <id> "<option>" · check|uncheck <id> · press <Key> · scroll down|up|top|bottom · back|forward|reload
 sfb read [--viewport] · ask "<question>" [--choices "a|b"] · find "<desc>" · extract "<what>" [--schema '{…}']
 sfb screenshot [path] [--marks] · eval "<js>" · tabs · tab <n|new|close> · wait <ms|"text">
+sfb auth set <origin> --user u --password-env VAR [--save] · auth list|remove <origin>|clear · open <url> --user u --password-env VAR
+sfb import chrome [--domains a.com,b.com] [--chrome-profile <name>] [--from <dir>] [--storage] [--list]
 sfb config get|set|unset <key> <value> · skill [install …] · trace [id]
 global: --session <name> (parallel agents) · --json · -q (no snapshot)
 ```
@@ -120,6 +161,7 @@ global: --session <name> (parallel agents) · --json · -q (no snapshot)
 | `minConfidence` | `0.45` | below this (and without a clear lead) → `needs_help` |
 | `maxOptions` | `50` | candidates per decision (latency ↔ coverage) |
 | `headed` / `cdpUrl` / `profile` / `browser` | headless / – / `default` / `auto` | `browser`: `chrome`, `chromium`, `msedge` or a path |
+| `chromeUserDataDir` | OS default | where `sfb import chrome` reads from (custom Chrome installs) |
 | `block` | `[]` | e.g. `image,media,font` for even faster page loads |
 | `cache` | `true` | trajectory replay |
 | `idleTimeoutMin` | `30` | daemon exits after this much idle time |

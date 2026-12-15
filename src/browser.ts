@@ -2,7 +2,9 @@
 // atomic multi-frame snapshots, fast settle detection and element actions.
 import { chromium, type BrowserContext, type Page, type Frame, type ElementHandle, type Request, type Browser } from 'playwright-core';
 import { existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, isAbsolute } from 'node:path';
+import { readProfileMeta, type ProfileMeta } from './chromeimport.ts';
+import { AuthStore } from './auth.ts';
 import { type Config, PROFILES_DIR, HOME } from './config.ts';
 import { snapshotInPage, pageTextInPage, domQuietInPage, scrollInPage, marksInPage, type RawEl } from './pagescripts.ts';
 
@@ -81,6 +83,13 @@ export class BrowserManager {
   browser?: Browser | null;
   sessions = new Map<string, Session>();
   ua?: string;
+  /** HTTP basic auth credentials, per origin. */
+  auth = new AuthStore();
+  private authRoute = false;
+  /** Set when the profile holds sessions imported from Chrome. */
+  meta: ProfileMeta | null = null;
+  /** Imported cookies Chrome could actually decrypt (checked at launch). */
+  readableCookies?: number;
   private claimed = new WeakSet<Page>();
 
   constructor(cfg: Config) {
@@ -95,15 +104,21 @@ export class BrowserManager {
     } else {
       const dir = join(PROFILES_DIR, cfg.profile);
       mkdirSync(dir, { recursive: true });
+      this.meta = readProfileMeta(cfg.profile);
+      const imported = !!this.meta;
       const base = {
         headless: !cfg.headed,
         viewport: cfg.viewport,
         acceptDownloads: true,
-        args: ['--disable-blink-features=AutomationControlled', '--no-first-run', '--no-default-browser-check', '--disable-features=Translate,MediaRouter', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows'],
-        ignoreDefaultArgs: ['--enable-automation'],
+        args: [`--window-size=${cfg.viewport.width},${cfg.viewport.height + 85}`, '--disable-blink-features=AutomationControlled', '--no-first-run', '--no-default-browser-check', '--disable-features=Translate,MediaRouter', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows'],
+        // Imported Chrome sessions are encrypted with the OS keychain/keyring key: Playwright's
+        // mock keychain and basic password store would make Chrome unable to read them.
+        ignoreDefaultArgs: imported ? ['--enable-automation', '--use-mock-keychain', '--password-store=basic'] : ['--enable-automation'],
       };
       const attempts: Record<string, unknown>[] = [];
-      if (cfg.browser.startsWith('/')) attempts.push({ executablePath: cfg.browser });
+      if (isAbsolute(cfg.browser)) attempts.push({ executablePath: cfg.browser });
+      // Only the user's Google Chrome holds the key for imported cookies.
+      else if (imported) attempts.push({ channel: 'chrome' });
       else if (cfg.browser === 'auto') attempts.push({ channel: 'chrome' }, { channel: 'chromium' }, {}, { channel: 'msedge' });
       else attempts.push(cfg.browser === 'chromium' ? {} : { channel: cfg.browser });
       let lastErr: unknown;
@@ -120,29 +135,73 @@ export class BrowserManager {
       if (lastErr) {
         const msg = String((lastErr as Error).message || lastErr);
         if (/ProcessSingleton|already in use|SingletonLock/.test(msg)) throw new Error(`Browser profile "${cfg.profile}" is locked by another browser process. Run \`sfb stop\` or use --profile <other>.`);
+        if (imported) throw new Error(`Profile "${cfg.profile}" holds sessions imported from Chrome and needs Google Chrome to run (set \`sfb config set browser <path to chrome>\` for a custom install).\n${msg.split('\n')[0]}`);
         throw new Error(`Could not launch a browser. Install Google Chrome, or run \`sfb install\` to download Chromium.\n${msg.split('\n')[0]}`);
       }
     }
+    if (this.meta) this.readableCookies = (await this.context.cookies().catch(() => [])).length;
     if (cfg.block.length) {
       const block = new Set(cfg.block);
       await this.context.route('**/*', (route) => (block.has(route.request().resourceType()) ? route.abort() : route.fallback()));
     }
+    await this.enableAuth();
     // Headless Chrome advertises itself in the UA; many sites then degrade or block. Patch it.
     const probe = this.context.pages()[0] || (await this.context.newPage());
     this.ua = await probe.evaluate(() => navigator.userAgent).catch(() => '');
     if (this.ua && this.ua.includes('HeadlessChrome')) {
       const ua = this.ua.replace('HeadlessChrome', 'Chrome');
-      await this.context.setExtraHTTPHeaders({}).catch(() => {});
+      // Client hints (navigator.userAgentData, Sec-CH-UA headers) also say "HeadlessChrome".
+      const hints: any = await probe
+        .evaluate(async () => {
+          const d = (navigator as any).userAgentData;
+          if (!d) return null;
+          const h = await d.getHighEntropyValues(['architecture', 'bitness', 'model', 'platformVersion', 'fullVersionList']);
+          return { ...h, brands: d.brands, mobile: d.mobile, platform: d.platform };
+        })
+        .catch(() => null);
+      const fix = (l: any[] | undefined) => (l || []).map((b) => ({ brand: String(b.brand).replace('HeadlessChrome', 'Google Chrome'), version: b.version }));
+      // The probe page is about:blank (not a secure context: no userAgentData), so build the
+      // hints from the browser version when they can't be read.
+      const full = (ua.match(/Chrome\/([\d.]+)/) || [])[1] || '';
+      const major = full.split('.')[0];
+      const plat = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux';
+      const own = [
+        { brand: 'Google Chrome', version: major },
+        { brand: 'Chromium', version: major },
+        { brand: 'Not_A Brand', version: '24' },
+      ];
+      const meta = hints?.brands?.length
+        ? { brands: fix(hints.brands), fullVersionList: fix(hints.fullVersionList), platform: hints.platform, platformVersion: hints.platformVersion || '', architecture: hints.architecture || '', model: hints.model || '', mobile: !!hints.mobile, bitness: hints.bitness || '' }
+        : major
+          ? { brands: own, fullVersionList: own.map((b) => ({ ...b, version: b.brand === 'Not_A Brand' ? '24.0.0.0' : full })), platform: plat, platformVersion: '', architecture: process.arch.startsWith('arm') ? 'arm' : 'x86', model: '', mobile: false, bitness: '64' }
+          : undefined;
       const apply = async (p: Page) => {
         try {
           const s = await this.context.newCDPSession(p);
-          await s.send('Network.setUserAgentOverride', { userAgent: ua });
+          await s.send('Network.setUserAgentOverride', { userAgent: ua, ...(meta ? { userAgentMetadata: meta } : {}) });
         } catch {}
       };
       for (const p of this.context.pages()) await apply(p);
       this.context.on('page', apply);
       this.ua = ua;
     }
+  }
+
+  /**
+   * Adds `Authorization: Basic …` to requests for origins that have credentials, and only those.
+   * Installed on first use: request interception has a small per-request cost.
+   */
+  async enableAuth(): Promise<void> {
+    if (this.authRoute || !this.auth.size) return;
+    this.authRoute = true;
+    await this.context.route(
+      (u) => this.auth.header(u.href) !== null,
+      (route) => {
+        const h = this.auth.header(route.request().url());
+        if (!h) return route.fallback();
+        return route.fallback({ headers: { ...route.request().headers(), authorization: h } });
+      },
+    );
   }
 
   get pid(): number | undefined {
@@ -218,15 +277,20 @@ export function normalizeUrl(url: string): string {
   return 'https://' + url;
 }
 
-export async function goto(tab: Tab, url: string): Promise<void> {
+export async function goto(tab: Tab, url: string): Promise<{ status?: number; basicAuth?: boolean }> {
+  let info: { status?: number; basicAuth?: boolean } = {};
   try {
-    await tab.page.goto(normalizeUrl(url), { waitUntil: 'domcontentloaded', timeout: 30000 });
+    const r = await tab.page.goto(normalizeUrl(url), { waitUntil: 'domcontentloaded', timeout: 30000 });
+    if (r) info = { status: r.status(), basicAuth: r.status() === 401 && /basic/i.test((await r.allHeaders().catch(() => ({}) as Record<string, string>))['www-authenticate'] || '') };
   } catch (e) {
     const m = String((e as Error).message);
+    // Headless Chrome cancels HTTP auth challenges: report it as a 401 instead of failing.
+    if (/ERR_INVALID_AUTH_CREDENTIALS/.test(m)) return { status: 401, basicAuth: true };
     // Downloads / aborted navigations are not fatal.
     if (!/ERR_ABORTED|Download is starting/.test(m)) throw new Error(m.split('\n')[0]);
   }
   await settle(tab, { maxMs: 3000 });
+  return info;
 }
 
 /**

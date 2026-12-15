@@ -19,7 +19,7 @@ const VERSION = (() => {
   }
 })();
 
-const BOOL = new Set(['enter', 'append', 'slow', 'json', 'headed', 'headless', 'new-tab', 'no-snap', 'viewport', 'full', 'marks', 'allow-risky', 'no-cache', 'verbose', 'gone', 'keep-models', 'help', 'claude', 'codex', 'project', 'print', 'force', 'models', 'all']);
+const BOOL = new Set(['enter', 'append', 'slow', 'json', 'headed', 'headless', 'new-tab', 'no-snap', 'viewport', 'full', 'marks', 'allow-risky', 'no-cache', 'verbose', 'gone', 'keep-models', 'help', 'claude', 'codex', 'project', 'print', 'force', 'models', 'all', 'storage', 'list', 'no-use', 'password-stdin', 'save']);
 const MULTI = new Set(['data']);
 
 interface Parsed {
@@ -83,6 +83,15 @@ Understanding the page:
   sfb extract "<what>" [--schema '<json shape>']     structured data via the small writer LLM
   sfb screenshot [path] [--marks] [--full]           sfb eval "<js expression>"
 
+Your Chrome sessions (logged-in, fewer bot walls; read-only, no passwords copied):
+  sfb import chrome --domains a.com,b.com [--chrome-profile <name>] [--from <user data dir>] [--storage]
+  sfb import chrome --list               your Chrome profiles
+
+HTTP basic auth (sent only to that origin; kept in memory until \`sfb off\` unless --save):
+  sfb auth set <origin> --user <name> --password-env <VAR>   (or --password-stdin / --password <p>)
+  sfb open <url> --user <name> --password-env <VAR>          same, then open
+  sfb auth list | remove <origin> | clear                    passwords are never printed
+
 Global: --session <name> (or SFB_SESSION) isolates tabs per agent · --json machine output · -q no snapshot
 Setup:  sfb config [get|set <key> <value>|path] · sfb skill [install --claude|--codex|--project|--dir <d>]
         sfb trace [id]  show the decision trace of a \`do\` run · sfb cache [list|clear]  learned workflows
@@ -109,7 +118,7 @@ function send(body: unknown, timeoutMs = 0): Promise<any> {
 }
 
 async function alive(): Promise<boolean> {
-  if (!existsSync(SOCKET)) return false;
+  if (process.platform !== 'win32' && !existsSync(SOCKET)) return false;
   try {
     const r = await send({ cmd: 'ping' }, 1500);
     return !!r.ok;
@@ -168,6 +177,70 @@ function out(res: any, json: boolean) {
 
 function skillPath(): string {
   return join(ROOT, 'skill', 'SKILL.md');
+}
+
+async function readPassword(opts: Record<string, any>): Promise<string | undefined> {
+  if (opts.passwordEnv) {
+    const v = process.env[String(opts.passwordEnv)];
+    if (v === undefined) throw new Error(`environment variable ${opts.passwordEnv} is not set`);
+    return v;
+  }
+  if (opts.passwordStdin) {
+    const chunks: Buffer[] = [];
+    for await (const c of process.stdin) chunks.push(c as Buffer);
+    return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
+  }
+  return opts.password === undefined ? undefined : String(opts.password);
+}
+
+async function importCmd(args: string[], opts: Record<string, any>, json: boolean): Promise<number> {
+  const what = args[0] || 'chrome';
+  if (what !== 'chrome') {
+    console.error(`sfb: only "sfb import chrome" is supported`);
+    return 1;
+  }
+  const ci = await import('./chromeimport.ts');
+  const from = opts.from || loadConfig().chromeUserDataDir || undefined;
+  if (opts.list) {
+    const dir = ci.findChromeDir(from);
+    const profiles = ci.listChromeProfiles(dir);
+    if (json) console.log(JSON.stringify({ dir, profiles }));
+    else console.log([`Chrome user data: ${dir}`, ...profiles.map((p) => `  ${p.dir.padEnd(12)} "${p.name}"${p.account ? ' · ' + p.account : ''}`), 'Import one with: sfb import chrome --chrome-profile "<name>" --domains <site,…>'].join('\n'));
+    return 0;
+  }
+  const into = opts.into || 'chrome';
+  if (into === 'default' && !opts.force) {
+    console.error('sfb: importing into the "default" profile would replace its cookies; pick another --into name or pass --force');
+    return 1;
+  }
+  // The daemon holds the profile open; release it before replacing its cookies.
+  if (await alive()) {
+    const st = await send({ cmd: 'status' });
+    if (st.data?.profile === into) {
+      await send({ cmd: 'stop', opts: { keepModels: true } }).catch(() => {});
+      for (let i = 0; i < 60 && (await alive()); i++) await new Promise((r) => setTimeout(r, 100));
+      process.stderr.write(`sfb: stopped the daemon to refresh profile "${into}" (it restarts on the next command)\n`);
+    }
+  }
+  const r = ci.importChrome({ from, chromeProfile: opts.chromeProfile, domains: opts.domains ? [String(opts.domains)] : [], storage: !!opts.storage, into });
+  const use = !opts.noUse;
+  if (use) writeFileConfig({ ...readFileConfig(), profile: into });
+  if (json) {
+    console.log(JSON.stringify({ ...r, used: use }));
+    return 0;
+  }
+  const sites = r.sites.length > 12 ? r.sites.slice(0, 12).join(', ') + `, … (+${r.sites.length - 12})` : r.sites.join(', ');
+  console.log(
+    [
+      `✓ Imported ${r.cookies} cookies for ${r.sites.length} site(s) from Chrome profile "${r.chromeProfile.name}"${r.chromeProfile.account ? ' (' + r.chromeProfile.account + ')' : ''} into sfb profile "${into}"${r.storage ? ' (+ site storage)' : ''}.`,
+      sites ? `  sites: ${sites}` : '  (no cookies matched — check --domains)',
+      '  Your Chrome was only read: nothing was changed there. Passwords, autofill, payment methods and history were not copied.',
+      use ? `  sfb now uses profile "${into}" by default (back to the clean one: sfb config set profile default).` : `  Use it with: sfb on --profile ${into}`,
+      '  `sfb status` confirms how many cookies Chrome could decrypt. Re-run this command to refresh sessions.',
+    ].join('\n'),
+  );
+  if (!r.sites.length) return 2;
+  return 0;
 }
 
 async function doctor(): Promise<number> {
@@ -287,6 +360,8 @@ async function main(): Promise<number> {
     }
     case 'doctor':
       return doctor();
+    case 'import':
+      return importCmd(args, opts, json);
     case 'install': {
       const req = createRequire(import.meta.url);
       const pw = join(dirname(req.resolve('playwright-core/package.json')), 'cli.js');
@@ -411,6 +486,33 @@ async function main(): Promise<number> {
   } catch (e) {
     console.error(`sfb: ${(e as Error).message}`);
     return 1;
+  }
+  // Basic auth: resolve the password here so it never sits in the daemon's argv or logs.
+  // Prefer --password-env / --password-stdin: --password ends up in shell history and `ps`.
+  if (cmd === 'auth' || ((cmd === 'open' || cmd === 'do') && opts.user)) {
+    try {
+      opts.password = await readPassword(opts);
+    } catch (e) {
+      console.error(`sfb: ${(e as Error).message}`);
+      return 1;
+    }
+    delete opts.passwordEnv;
+    delete opts.passwordStdin;
+    if (cmd !== 'auth') {
+      const target = cmd === 'open' ? args[0] : opts.url;
+      if (!target) {
+        console.error(`sfb: --user needs a URL (${cmd === 'open' ? 'sfb open <url>' : '--url <url>'})`);
+        return 1;
+      }
+      const r = await send({ cmd: 'auth', args: ['set', String(target)], opts: { user: opts.user, password: opts.password, save: opts.save } });
+      if (!r.ok) {
+        out(r, json);
+        return 1;
+      }
+      delete opts.user;
+      delete opts.password;
+      delete opts.save;
+    }
   }
   const session = opts.session || process.env.SFB_SESSION || 'default';
   delete opts.session;

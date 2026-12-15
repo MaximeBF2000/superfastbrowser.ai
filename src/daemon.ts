@@ -1,10 +1,12 @@
 // The warm daemon: owns the browser and keeps models resident.
 // `sfb on` starts it; every CLI call is one HTTP request over a unix socket.
+import type { ProfileMeta } from './chromeimport.ts';
+import { splitUrlCreds } from './auth.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, mkdirSync, unlinkSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve as resolvePath } from 'node:path';
 import { type Config, loadConfig, SOCKET, HOME, TRACE_DIR } from './config.ts';
-import { BrowserManager, type Session, type Tab, type El, snapshot, goto, settle, clickEl, typeEl, selectEl, scrollPage, hoverEl, uploadEl, pageText, showMarks } from './browser.ts';
+import { BrowserManager, type Session, type Tab, type El, snapshot, goto, normalizeUrl, settle, clickEl, typeEl, selectEl, scrollPage, hoverEl, uploadEl, pageText, showMarks } from './browser.ts';
 import { Agent, findElement, askPage, extract, type DoOptions } from './agent.ts';
 import { warmup, write } from './models.ts';
 import { formatSnapshot, describeEl, fmtMs } from './format.ts';
@@ -39,7 +41,7 @@ class Daemon {
 
   async start() {
     mkdirSync(HOME, { recursive: true });
-    if (existsSync(SOCKET)) unlinkSync(SOCKET);
+    if (process.platform !== 'win32' && existsSync(SOCKET)) unlinkSync(SOCKET);
     // Launch the browser and load models in parallel.
     const [, w] = await Promise.all([this.bm.launch(), warmup(this.cfg)]);
     this.warm = w;
@@ -102,16 +104,32 @@ class Daemon {
   async dispatch(r: Req): Promise<Res> {
     const name = r.session || 'default';
     const o = r.opts || {};
+    // `https://user:pass@host/…` → credentials for that origin (memory only), clean URL onward,
+    // so the password never reaches traces, snapshots or history.
+    const args = r.args || [];
+    const strip = async (u: unknown): Promise<unknown> => {
+      if (typeof u !== 'string') return u;
+      const c = splitUrlCreds(u);
+      if (c.key) {
+        this.bm.auth.set(c.key, c.user || '', c.pass || '');
+        await this.bm.enableAuth();
+      }
+      return c.url;
+    };
+    if (r.cmd === 'open') args[0] = (await strip(args[0])) as string;
+    if (r.cmd === 'tab' && args[0] === 'new') args[1] = (await strip(args[1])) as string;
+    if (o.url) o.url = await strip(o.url);
     // Daemon-level commands (no session lock).
     switch (r.cmd) {
       case 'ping':
         return { ok: true, data: { pid: process.pid } };
       case 'status': {
         const sessions = [...this.bm.sessions.values()].map((s) => ({ name: s.name, tabs: s.tabs.length, url: s.active?.page.url() }));
-        const data = { pid: process.pid, uptime: Date.now() - this.started, headed: this.cfg.headed, cdp: this.cfg.cdpUrl || null, profile: this.cfg.profile, decider: this.cfg.deciderModel, writer: this.cfg.writerModel, warm: this.warm, sessions };
+        const data = { imported: this.bm.meta ? { ...this.bm.meta, readable: this.bm.readableCookies } : null, pid: process.pid, uptime: Date.now() - this.started, headed: this.cfg.headed, cdp: this.cfg.cdpUrl || null, profile: this.cfg.profile, decider: this.cfg.deciderModel, writer: this.cfg.writerModel, warm: this.warm, sessions };
         const text = [
           `on · pid ${process.pid} · up ${fmtMs(Date.now() - this.started)} · ${this.cfg.cdpUrl ? 'attached to ' + this.cfg.cdpUrl : this.cfg.headed ? 'headed' : 'headless'} · profile ${this.cfg.profile}`,
           `decider ${this.cfg.deciderModel}${this.warm.decider !== undefined ? ` (warm, last ${fmtMs(this.warm.decider)})` : ''} · writer ${this.cfg.writerModel || '(none)'}${this.warm.writer !== undefined ? ` (warm, last ${fmtMs(this.warm.writer)})` : ''}`,
+          ...(this.bm.meta ? [importLine(this.bm.meta, this.bm.readableCookies)] : []),
           ...this.warm.errors.map((e) => `⚠ ${e}`),
           ...sessions.map((s) => `session ${s.name}: ${s.tabs} tab(s) · ${s.url}`),
         ].join('\n');
@@ -119,6 +137,28 @@ class Daemon {
       }
       case 'stop':
         return { ok: true, data: { __shutdown: true, unload: !o.keepModels }, text: o.keepModels ? 'off (models stay loaded in Ollama)' : 'off (browser closed, models unloaded)' };
+      case 'auth': {
+        const sub = args[0] || 'list';
+        const auth = this.bm.auth;
+        if (sub === 'set' || sub === 'add') {
+          if (!args[1] || !o.user || o.password === undefined) throw new Error('Usage: sfb auth set <origin> --user <name> (--password-env VAR | --password-stdin | --password <p>) [--save]');
+          const key = auth.set(args[1], String(o.user), String(o.password), !!o.save);
+          await this.bm.enableAuth();
+          const http = key.startsWith('http://') || key.startsWith('*://');
+          return { ok: true, data: { origin: key, user: o.user, saved: !!o.save }, text: `✓ basic auth for ${key} as "${o.user}" (${o.save ? 'saved to disk, owner-only' : 'until `sfb off`'}). Sent only to that origin.${http ? '\n⚠ Over plain http the password is readable on the network; prefer https.' : ''}` };
+        }
+        if (sub === 'remove' || sub === 'rm') {
+          if (!args[1]) throw new Error('Usage: sfb auth remove <origin>');
+          const had = auth.remove(args[1]);
+          return { ok: true, data: { removed: had }, text: had ? `removed credentials for ${args[1]}` : `no credentials for ${args[1]}` };
+        }
+        if (sub === 'clear') {
+          const n = auth.clear();
+          return { ok: true, data: { removed: n }, text: `removed ${n} credential(s)` };
+        }
+        const list = auth.list();
+        return { ok: true, data: list, text: list.map((c) => `${c.origin}  user "${c.user}"${c.saved ? '  (saved)' : ''}`).join('\n') || '(no basic auth credentials)' };
+      }
       case 'sessions': {
         const data = [...this.bm.sessions.values()].map((s) => ({ name: s.name, tabs: s.tabs.map((t) => t.page.url()) }));
         return { ok: true, data, text: data.map((s) => `${s.name}: ${s.tabs.join(', ')}`).join('\n') || '(no sessions)' };
@@ -176,7 +216,17 @@ class Daemon {
       case 'open': {
         if (!a[0]) throw new Error('Usage: sfb open <url>');
         if (o.newTab) tab = await this.bm.newTab(s);
-        await goto(tab, a[0]);
+        const g = await goto(tab, a[0]);
+        if (g.basicAuth) {
+          const origin = new URL(normalizeUrl(a[0])).origin;
+          const had = this.bm.auth.header(origin + '/') !== null;
+          return {
+            ok: false,
+            error: had
+              ? `401 at ${origin}: the basic auth credentials were rejected. Ask the user to check them, then \`sfb auth set ${origin} --user <name> --password-env <VAR>\` and open it again.`
+              : `401 at ${origin}: this page needs HTTP basic auth. Ask the user for the credentials, then \`sfb auth set ${origin} --user <name> --password-env <VAR>\` (or --password-stdin) and open it again.`,
+          };
+        }
         return this.after(tab, `opened ${tab.page.url()}`, o, t0, 500);
       }
       case 'snapshot': {
@@ -391,4 +441,12 @@ export function listTraces(): string[] {
 
 export function readTrace(id: string): string {
   return readFileSync(join(TRACE_DIR, id.endsWith('.jsonl') ? id : id + '.jsonl'), 'utf8');
+}
+
+function importLine(m: ProfileMeta, readable?: number): string {
+  const base = `chrome sessions imported ${m.importedAt.slice(0, 10)} · ${m.sites} site(s)${m.domains.length ? ' (' + m.domains.join(', ') + ')' : ''}`;
+  if (readable === undefined) return base;
+  // Chrome silently drops cookies it cannot decrypt (wrong Chrome build, keychain denied).
+  if (m.cookies > 0 && readable < m.cookies * 0.5) return `⚠ ${base} · only ${readable}/${m.cookies} cookies readable: Chrome could not decrypt them. Use the same Google Chrome install you imported from (\`sfb config set browser <path>\`), allow keychain access if asked, then re-run \`sfb import chrome\`.`;
+  return `${base} · ${readable}/${m.cookies} cookies readable`;
 }

@@ -1,11 +1,15 @@
 // Configuration: defaults < ~/.superfastbrowser/config.json < environment variables.
 // Kept dependency-free so the CLI client stays fast to start.
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 
 export const HOME = process.env.SFB_HOME || join(homedir(), '.superfastbrowser');
-export const SOCKET = process.env.SFB_SOCKET || join(HOME, 'daemon.sock');
+// Unix socket on macOS/Linux; a named pipe on Windows (unique per SFB_HOME).
+export const SOCKET =
+  process.env.SFB_SOCKET ||
+  (process.platform === 'win32' ? `\\\\.\\pipe\\superfastbrowser-${createHash('md5').update(HOME).digest('hex').slice(0, 10)}` : join(HOME, 'daemon.sock'));
 export const CONFIG_FILE = join(HOME, 'config.json');
 export const LOG_FILE = join(HOME, 'daemon.log');
 export const TRACE_DIR = join(HOME, 'traces');
@@ -29,6 +33,8 @@ export interface Config {
   cdpUrl: string;
   /** Browser profile name (persistent cookies/logins live in ~/.superfastbrowser/profiles/<name>). */
   profile: string;
+  /** Chrome user data dir to import sessions from (empty = the OS default location). */
+  chromeUserDataDir: string;
   /** "chrome" (system Chrome), "chromium" (Playwright's), "msedge", or an absolute executable path. */
   browser: string;
   viewport: { width: number; height: number };
@@ -55,6 +61,7 @@ export const DEFAULTS: Config = {
   headed: false,
   cdpUrl: '',
   profile: 'default',
+  chromeUserDataDir: '',
   browser: 'auto',
   viewport: { width: 1280, height: 900 },
   block: [],
@@ -78,6 +85,7 @@ const ENV: Record<string, keyof Config> = {
   SFB_CDP_URL: 'cdpUrl',
   SFB_PROFILE: 'profile',
   SFB_BROWSER: 'browser',
+  SFB_CHROME_USER_DATA_DIR: 'chromeUserDataDir',
   SFB_BLOCK: 'block',
   SFB_MIN_CONFIDENCE: 'minConfidence',
   SFB_MAX_OPTIONS: 'maxOptions',
