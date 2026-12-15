@@ -72,7 +72,7 @@ Two suites, both checked against real app or page state, not against the agent's
 Requirements: Node ≥ 22, [Ollama](https://ollama.com), and Google Chrome (or run `sfb install` to download Chromium).
 
 ```bash
-git clone <this repo> superfastbrowser && cd superfastbrowser
+git clone git@github.com:MaximeBF2000/superfastbrowser.ai.git superfastbrowser && cd superfastbrowser
 npm install && npm run build && npm link      # puts `sfb` and `superfastbrowser` on PATH
 sfb install                                   # pulls pplx-decider-flash + qwen3.5:4b (and Chromium if no Chrome)
 sfb doctor                                    # checks everything

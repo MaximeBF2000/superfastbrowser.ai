@@ -583,7 +583,10 @@ export class Agent {
 
   private async pickText(goal: string, task: string | undefined, values: Record<string, string>, el: El, snap: Snapshot, hist: Hist[], ans?: ChoiceAnswer): Promise<{ text: string | null; dataKey?: string; ms?: number }> {
     const keys = Object.keys(values);
-    if (ans && ans.choice !== 'none' && (ans.probabilities[ans.choice] ?? 0) >= 0.5) {
+    // The step-level value question is asked before the field is known, so it can put a
+    // value in the wrong field (seen: a comment typed into "Customer name"). When a writer
+    // model is configured it sees the actual field and copies known values verbatim.
+    if (!this.cfg.writerModel && ans && ans.choice !== 'none' && (ans.probabilities[ans.choice] ?? 0) >= 0.5) {
       const k = keys[+ans.choice.slice(1)];
       if (k !== undefined) return { text: values[k], dataKey: k.startsWith('quoted_') ? undefined : k };
     }
@@ -604,7 +607,8 @@ export class Agent {
       this.ms.write += r.ms;
       const j = parseJsonLoose(r.text);
       const t = j && (typeof j.text === 'string' || typeof j.text === 'number') ? String(j.text) : null;
-      return { text: t, ms: r.ms };
+      const k = t === null ? undefined : keys.find((x) => values[x] === t && !x.startsWith('quoted_'));
+      return { text: t, dataKey: k, ms: r.ms };
     } catch (e) {
       if (e instanceof ModelError) return { text: keys.length === 1 ? values[keys[0]] : null };
       throw e;
